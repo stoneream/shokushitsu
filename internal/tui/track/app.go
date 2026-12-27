@@ -63,7 +63,7 @@ func RunArchive(ctx context.Context, store *sqlite.Store, notificationSoundPath 
 
 func run(app *appState, initialScreen lib.Screen) (Result, error) {
 	model := lib.New(initialScreen, nil)
-	if _, err := tea.NewProgram(model).Run(); err != nil {
+	if _, err := tea.NewProgram(model, tea.WithAltScreen()).Run(); err != nil {
 		return Result{}, err
 	}
 	if app.runErr != nil {

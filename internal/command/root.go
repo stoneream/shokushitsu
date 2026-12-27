@@ -69,16 +69,18 @@ func newRootCmd() *cobra.Command {
 			DisableDefaultCmd: true,
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
+			var menuCursor int
 			for {
 				summaryDates, err := loadSummaryDates(context.Background())
 				if err != nil {
 					return err
 				}
 
-				result, err := hometui.Run(summaryDates)
+				result, err := hometui.Run(summaryDates, menuCursor)
 				if err != nil {
 					return err
 				}
+				menuCursor = result.MenuCursor
 
 				switch result.Action {
 				case hometui.ActionTrack:

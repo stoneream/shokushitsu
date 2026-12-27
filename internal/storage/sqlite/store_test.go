@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -653,4 +654,60 @@ func TestListArchivedTasksAndUnarchiveTask(t *testing.T) {
 	if _, err := store.UnarchiveTask(ctx, 999999); err == nil {
 		t.Fatal("expected error for missing task")
 	}
+}
+
+func TestArchiveQueriesUseTaskIDIndex(t *testing.T) {
+	t.Parallel()
+
+	store := openTestStore(t)
+	defer func() {
+		_ = store.Close()
+	}()
+
+	ctx := context.Background()
+	const indexQuery = `SELECT 1 FROM sqlite_master WHERE type='index' AND name = 'idx_sessions_task_id' LIMIT 1`
+	var value int
+	if err := store.db.QueryRowContext(ctx, indexQuery).Scan(&value); err != nil {
+		t.Fatalf("idx_sessions_task_id not found: %v", err)
+	}
+
+	// Same correlated subquery as ArchiveUnusedTasks.
+	const planQuery = `
+EXPLAIN QUERY PLAN
+SELECT 1 FROM tasks
+WHERE archived_at IS NULL
+	AND COALESCE(
+		(
+			SELECT MAX(COALESCE(s.ended_at, s.started_at))
+			FROM sessions AS s
+			WHERE s.task_id = tasks.id
+		),
+		tasks.created_at
+	) < 0;
+`
+	rows, err := store.db.QueryContext(ctx, planQuery)
+	if err != nil {
+		t.Fatalf("explain query plan failed: %v", err)
+	}
+	defer rows.Close()
+
+	var details []string
+	for rows.Next() {
+		var id, parent, notUsed int
+		var detail string
+		if err := rows.Scan(&id, &parent, &notUsed, &detail); err != nil {
+			t.Fatalf("scan plan row: %v", err)
+		}
+		details = append(details, detail)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate plan rows: %v", err)
+	}
+
+	for _, detail := range details {
+		if strings.Contains(detail, "idx_sessions_task_id") {
+			return
+		}
+	}
+	t.Fatalf("expected sessions lookup to use idx_sessions_task_id, plan: %v", details)
 }

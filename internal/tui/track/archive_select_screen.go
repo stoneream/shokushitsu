@@ -30,6 +30,7 @@ func (screen *archiveSelectScreen) Update(msg tea.Msg, nav lib.Navigator) tea.Cm
 		screen.app.windowHeight = typedMsg.Height
 		return nil
 	case tea.KeyMsg:
+		// j/k are not bound to cursor movement: they must reach the search filter.
 		switch typedMsg.String() {
 		case "ctrl+c":
 			return nav.Quit()
@@ -37,11 +38,11 @@ func (screen *archiveSelectScreen) Update(msg tea.Msg, nav lib.Navigator) tea.Cm
 			screen.app.notice = ""
 			screen.app.result = Result{Action: ActionReturnHome}
 			return nav.Quit()
-		case "up", "k":
+		case "up":
 			screen.app.archiveSelect.cursor--
 			screen.app.clampArchiveCursor()
 			return nil
-		case "down", "j":
+		case "down":
 			screen.app.archiveSelect.cursor++
 			screen.app.clampArchiveCursor()
 			return nil

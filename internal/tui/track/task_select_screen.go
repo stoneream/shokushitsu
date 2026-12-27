@@ -27,6 +27,7 @@ func (screen *taskSelectScreen) Update(msg tea.Msg, nav lib.Navigator) tea.Cmd {
 		screen.app.windowHeight = typedMsg.Height
 		return nil
 	case tea.KeyMsg:
+		// j/k are not bound to cursor movement: they must reach the search filter.
 		switch typedMsg.String() {
 		case "ctrl+c":
 			return nav.Quit()
@@ -34,11 +35,11 @@ func (screen *taskSelectScreen) Update(msg tea.Msg, nav lib.Navigator) tea.Cmd {
 			screen.app.notice = ""
 			screen.app.result = Result{Action: ActionReturnHome}
 			return nav.Quit()
-		case "up", "k":
+		case "up":
 			screen.app.taskSelect.cursor--
 			screen.app.clampTaskCursor()
 			return nil
-		case "down", "j":
+		case "down":
 			screen.app.taskSelect.cursor++
 			screen.app.clampTaskCursor()
 			return nil

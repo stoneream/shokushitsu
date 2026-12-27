@@ -196,3 +196,72 @@ func TestNewAppNoticeMentionsArchiveWhenAllTasksArchived(t *testing.T) {
 		t.Fatalf("expected notice to mention archive: %q", app.notice)
 	}
 }
+
+func TestSearchFilterAcceptsJAndK(t *testing.T) {
+	t.Parallel()
+
+	typeText := func(model *lib.Model, text string) {
+		for _, r := range text {
+			model.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+		}
+	}
+
+	t.Run("archive select", func(t *testing.T) {
+		t.Parallel()
+
+		app := &appState{
+			archiveSelect: taskSelectState{filter: newTaskFilter()},
+			archivedTasks: []sqlite.ArchivedTask{{TaskName: "jira-kaizen"}, {TaskName: "other"}},
+		}
+		model := lib.New(newArchiveSelectScreen(app), nil)
+		typeText(model, "jk")
+
+		if got := app.archiveSelect.filter.Value(); got != "jk" {
+			t.Fatalf("filter should receive j/k, got %q", got)
+		}
+		if app.archiveSelect.cursor != 0 {
+			t.Fatalf("j/k should not move cursor, got %d", app.archiveSelect.cursor)
+		}
+	})
+
+	t.Run("task select", func(t *testing.T) {
+		t.Parallel()
+
+		app := &appState{
+			taskSelect: taskSelectState{filter: newTaskFilter()},
+			tasks:      []sqlite.RecentTask{{TaskName: "jira-kaizen"}, {TaskName: "other"}},
+		}
+		model := lib.New(newTaskSelectScreen(app), nil)
+		typeText(model, "jk")
+
+		if got := app.taskSelect.filter.Value(); got != "jk" {
+			t.Fatalf("filter should receive j/k, got %q", got)
+		}
+		if app.taskSelect.cursor != 0 {
+			t.Fatalf("j/k should not move cursor, got %d", app.taskSelect.cursor)
+		}
+	})
+}
+
+func TestArchiveSelectArrowKeysMoveCursor(t *testing.T) {
+	t.Parallel()
+
+	app := &appState{
+		archiveSelect: taskSelectState{filter: newTaskFilter()},
+		archivedTasks: []sqlite.ArchivedTask{{TaskName: "a"}, {TaskName: "b"}},
+	}
+	model := lib.New(newArchiveSelectScreen(app), nil)
+
+	model.Update(tea.KeyMsg{Type: tea.KeyDown})
+	if app.archiveSelect.cursor != 1 {
+		t.Fatalf("down should move cursor to 1, got %d", app.archiveSelect.cursor)
+	}
+	model.Update(tea.KeyMsg{Type: tea.KeyDown})
+	if app.archiveSelect.cursor != 1 {
+		t.Fatalf("cursor should stay at last item, got %d", app.archiveSelect.cursor)
+	}
+	model.Update(tea.KeyMsg{Type: tea.KeyUp})
+	if app.archiveSelect.cursor != 0 {
+		t.Fatalf("up should move cursor to 0, got %d", app.archiveSelect.cursor)
+	}
+}

@@ -3,7 +3,6 @@ package command
 import (
 	"context"
 	"fmt"
-	"io"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -19,7 +18,7 @@ func newTrackCmd() *cobra.Command {
 		Short: "作業時間の計測を開始・終了します",
 		Long:  "作業セッションの開始、継続、終了を管理します。",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			result, err := runTrack(cmd.Context(), cmd.OutOrStdout())
+			result, err := runTrack(cmd.Context())
 			if err != nil {
 				return err
 			}
@@ -51,14 +50,11 @@ func newArchiveCmd() *cobra.Command {
 	}
 }
 
-func runTrack(ctx context.Context, out io.Writer) (tracktui.Result, error) {
+func runTrack(ctx context.Context) (tracktui.Result, error) {
 	return withTrackEnv(func(cfg config.Config, notificationSoundPath string, store *sqlite.Store) (tracktui.Result, error) {
-		archived, err := archiveUnusedTasks(ctx, store, cfg.Archive.UnusedTaskDays, time.Now())
-		if err != nil {
+		// Archiving is silent: archived tasks can be reviewed from the archive screen.
+		if _, err := archiveUnusedTasks(ctx, store, cfg.Archive.UnusedTaskDays, time.Now()); err != nil {
 			return tracktui.Result{}, err
-		}
-		if archived > 0 {
-			fmt.Fprintf(out, "%d 日以上使われていないタスクを %d 件アーカイブしました。\n", cfg.Archive.UnusedTaskDays, archived)
 		}
 
 		return tracktui.Run(ctx, store, notificationSoundPath)

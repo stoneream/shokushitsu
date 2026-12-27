@@ -177,3 +177,83 @@ func TestLoadDoesNotOverwriteExistingFile(t *testing.T) {
 func writeFile(path, content string) error {
 	return os.WriteFile(path, []byte(content), 0o644)
 }
+
+func TestLoadArchiveDefaultsToDisabled(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "config.toml")
+	if err := writeFile(path, `notification_sound_file = ""`); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+	if cfg.Archive.UnusedTaskDays != 0 {
+		t.Fatalf("expected auto-archive disabled, got %d", cfg.Archive.UnusedTaskDays)
+	}
+}
+
+func TestDefaultConfigDisablesArchive(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "config.toml")
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+	if cfg.Archive.UnusedTaskDays != 0 {
+		t.Fatalf("expected auto-archive disabled by default, got %d", cfg.Archive.UnusedTaskDays)
+	}
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read default config: %v", err)
+	}
+	if !strings.Contains(string(data), "[archive]") {
+		t.Fatalf("default config should contain [archive]: %q", string(data))
+	}
+}
+
+func TestLoadArchiveUnusedTaskDays(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "config.toml")
+	content := `
+[archive]
+unused_task_days = 30
+`
+	if err := writeFile(path, content); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+	if cfg.Archive.UnusedTaskDays != 30 {
+		t.Fatalf("unexpected UnusedTaskDays: %d", cfg.Archive.UnusedTaskDays)
+	}
+}
+
+func TestLoadArchiveNegativeDaysReturnsError(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "config.toml")
+	content := `
+[archive]
+unused_task_days = -1
+`
+	if err := writeFile(path, content); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	_, err := Load(path)
+	if err == nil {
+		t.Fatal("expected validation error")
+	}
+	if !strings.Contains(err.Error(), "unused_task_days") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}

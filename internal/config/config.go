@@ -11,6 +11,7 @@ import (
 
 type Config struct {
 	Notification Notification `toml:"notification"`
+	Archive      Archive      `toml:"archive"`
 
 	// Backward-compatible flat key support.
 	NotificationSoundFile string `toml:"notification_sound_file"`
@@ -20,12 +21,25 @@ type Notification struct {
 	SoundFile string `toml:"sound_file"`
 }
 
+type Archive struct {
+	// UnusedTaskDays is the number of days a task may go unused before it is
+	// archived automatically. 0 disables auto-archiving.
+	UnusedTaskDays int `toml:"unused_task_days"`
+}
+
 const defaultConfigToml = `# shoku 設定ファイル
 #
 # 通知音ファイルを設定したい場合のみ指定してください。
 # 未設定またはファイルが見つからない場合は、通知音を鳴らしません。
 [notification]
 sound_file = ""
+
+# 指定した日数以上使われていないタスクを、track 開始時に自動でアーカイブします。
+# アーカイブしたタスクは「最近使ったタスク一覧」に表示されなくなります。
+# 同じプロジェクトで同じ名前のタスクを新規作成すると、アーカイブは解除されます。
+# 0 の場合は自動アーカイブしません。
+[archive]
+unused_task_days = 0
 `
 
 // Load reads config.toml. If missing, it creates a default config file.
@@ -49,7 +63,19 @@ func Load(path string) (Config, error) {
 		return config, fmt.Errorf("parse config %q: %w", path, err)
 	}
 
+	if err := config.validate(); err != nil {
+		return config, fmt.Errorf("invalid config %q: %w", path, err)
+	}
+
 	return config, nil
+}
+
+func (c Config) validate() error {
+	if c.Archive.UnusedTaskDays < 0 {
+		return fmt.Errorf("archive.unused_task_days は 0 以上で指定してください: %d", c.Archive.UnusedTaskDays)
+	}
+
+	return nil
 }
 
 // EnsureFile creates config.toml with default content when it does not exist.

@@ -79,7 +79,7 @@ func newRootCmd() *cobra.Command {
 
 				switch result.Action {
 				case hometui.ActionTrack:
-					trackResult, err := runTrack(cmd.Context())
+					trackResult, err := runTrack(cmd.Context(), cmd.OutOrStdout())
 					if err != nil {
 						return err
 					}

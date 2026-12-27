@@ -397,3 +397,169 @@ func assertTableExists(t *testing.T, store *Store, name string) {
 		t.Fatalf("table %s not found: %v", name, err)
 	}
 }
+
+func TestArchiveUnusedTasks(t *testing.T) {
+	t.Parallel()
+
+	store := openTestStore(t)
+	defer func() {
+		_ = store.Close()
+	}()
+
+	ctx := context.Background()
+	project, err := store.GetOrCreateProject(ctx, "alpha")
+	if err != nil {
+		t.Fatalf("GetOrCreateProject failed: %v", err)
+	}
+
+	newTask := func(name string) Task {
+		t.Helper()
+		task, err := store.GetOrCreateTask(ctx, project.ID, name)
+		if err != nil {
+			t.Fatalf("GetOrCreateTask %s failed: %v", name, err)
+		}
+		return task
+	}
+	addSession := func(task Task, startedAt time.Time, endedAt *time.Time) {
+		t.Helper()
+		session, err := store.StartSession(ctx, project.ID, task.ID, startedAt)
+		if err != nil {
+			t.Fatalf("StartSession failed: %v", err)
+		}
+		if endedAt != nil {
+			if err := store.EndSession(ctx, session.ID, *endedAt); err != nil {
+				t.Fatalf("EndSession failed: %v", err)
+			}
+		}
+	}
+	setCreatedAt := func(task Task, createdAt time.Time) {
+		t.Helper()
+		if _, err := store.db.ExecContext(ctx, `UPDATE tasks SET created_at = ? WHERE id = ?`, createdAt.Unix(), task.ID); err != nil {
+			t.Fatalf("update created_at failed: %v", err)
+		}
+	}
+
+	cutoff := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+	old := cutoff.Add(-48 * time.Hour)
+	recent := cutoff.Add(48 * time.Hour)
+
+	// Last session ended before cutoff: archived.
+	staleTask := newTask("stale")
+	setCreatedAt(staleTask, old)
+	staleEnd := old.Add(time.Hour)
+	addSession(staleTask, old, &staleEnd)
+
+	// Old session plus a recent one: kept.
+	activeTask := newTask("used-recently")
+	setCreatedAt(activeTask, old)
+	activeOldEnd := old.Add(time.Hour)
+	addSession(activeTask, old, &activeOldEnd)
+	activeRecentEnd := recent.Add(time.Hour)
+	addSession(activeTask, recent, &activeRecentEnd)
+
+	// Session started before cutoff and ended after it: kept.
+	crossTask := newTask("crossing")
+	setCreatedAt(crossTask, old)
+	crossEnd := recent
+	addSession(crossTask, old, &crossEnd)
+
+	// Unfinished session started before cutoff: archived by started_at.
+	unfinishedTask := newTask("unfinished-old")
+	setCreatedAt(unfinishedTask, old)
+	addSession(unfinishedTask, old, nil)
+
+	// Unfinished session started after cutoff: kept.
+	trackingTask := newTask("tracking-now")
+	setCreatedAt(trackingTask, old)
+	addSession(trackingTask, recent, nil)
+
+	// Never used and created before cutoff: archived.
+	neverUsedOld := newTask("never-used-old")
+	setCreatedAt(neverUsedOld, old)
+
+	// Never used and created after cutoff: kept.
+	neverUsedNew := newTask("never-used-new")
+	setCreatedAt(neverUsedNew, recent)
+
+	archived, err := store.ArchiveUnusedTasks(ctx, cutoff)
+	if err != nil {
+		t.Fatalf("ArchiveUnusedTasks failed: %v", err)
+	}
+	if archived != 3 {
+		t.Fatalf("unexpected archived count: got %d, want 3", archived)
+	}
+
+	tasks, err := store.ListRecentTasks(ctx)
+	if err != nil {
+		t.Fatalf("ListRecentTasks failed: %v", err)
+	}
+	got := make(map[string]bool, len(tasks))
+	for _, task := range tasks {
+		got[task.TaskName] = true
+	}
+	for _, name := range []string{"used-recently", "crossing", "tracking-now", "never-used-new"} {
+		if !got[name] {
+			t.Fatalf("task %q should remain listed: %+v", name, tasks)
+		}
+	}
+	for _, name := range []string{"stale", "unfinished-old", "never-used-old"} {
+		if got[name] {
+			t.Fatalf("task %q should be archived: %+v", name, tasks)
+		}
+	}
+
+	// Already archived tasks are not counted again.
+	archived, err = store.ArchiveUnusedTasks(ctx, cutoff)
+	if err != nil {
+		t.Fatalf("ArchiveUnusedTasks second call failed: %v", err)
+	}
+	if archived != 0 {
+		t.Fatalf("unexpected archived count on second call: got %d, want 0", archived)
+	}
+}
+
+func TestGetOrCreateTaskUnarchivesArchivedTask(t *testing.T) {
+	t.Parallel()
+
+	store := openTestStore(t)
+	defer func() {
+		_ = store.Close()
+	}()
+
+	ctx := context.Background()
+	project, err := store.GetOrCreateProject(ctx, "alpha")
+	if err != nil {
+		t.Fatalf("GetOrCreateProject failed: %v", err)
+	}
+	task, err := store.GetOrCreateTask(ctx, project.ID, "task-a")
+	if err != nil {
+		t.Fatalf("GetOrCreateTask failed: %v", err)
+	}
+
+	archived, err := store.ArchiveUnusedTasks(ctx, time.Now().Add(time.Hour))
+	if err != nil {
+		t.Fatalf("ArchiveUnusedTasks failed: %v", err)
+	}
+	if archived != 1 {
+		t.Fatalf("unexpected archived count: got %d, want 1", archived)
+	}
+
+	restored, err := store.GetOrCreateTask(ctx, project.ID, "task-a")
+	if err != nil {
+		t.Fatalf("GetOrCreateTask after archive failed: %v", err)
+	}
+	if restored.ID != task.ID {
+		t.Fatalf("expected same task ID: got %d, want %d", restored.ID, task.ID)
+	}
+	if restored.ArchivedAt != nil {
+		t.Fatalf("expected task to be unarchived: %+v", restored)
+	}
+
+	tasks, err := store.ListRecentTasks(ctx)
+	if err != nil {
+		t.Fatalf("ListRecentTasks failed: %v", err)
+	}
+	if len(tasks) != 1 || tasks[0].TaskID != task.ID {
+		t.Fatalf("restored task should be listed: %+v", tasks)
+	}
+}

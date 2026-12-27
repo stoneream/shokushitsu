@@ -13,9 +13,11 @@ import (
 type Action string
 
 const (
-	ActionTrack   Action = "track"
-	ActionSummary Action = "summary"
-	ActionQuit    Action = "quit"
+	ActionTrack    Action = "track"
+	ActionSummary  Action = "summary"
+	ActionArchive  Action = "archive"
+	ActionSettings Action = "settings"
+	ActionQuit     Action = "quit"
 )
 
 type Result struct {
@@ -28,6 +30,8 @@ var (
 	styleCursor     = lipgloss.NewStyle().Bold(true).Foreground(theme.Accent)
 	styleTrack      = lipgloss.NewStyle().Foreground(theme.Accent)
 	styleSummary    = lipgloss.NewStyle().Foreground(theme.Primary)
+	styleArchive    = lipgloss.NewStyle().Foreground(theme.Primary)
+	styleSettings   = lipgloss.NewStyle().Foreground(theme.Primary)
 	styleQuit       = lipgloss.NewStyle().Foreground(theme.Muted)
 	styleGuide      = lipgloss.NewStyle().Foreground(theme.Muted)
 	stylePromptText = lipgloss.NewStyle().Foreground(theme.Attention)
@@ -39,6 +43,8 @@ func Run(summaryDates []string) (Result, error) {
 		choices: []choice{
 			{label: "track", action: ActionTrack, description: "作業時間の計測を開始する"},
 			{label: "summary", action: ActionSummary, description: "作業時間のサマリーを表示する"},
+			{label: "archive", action: ActionArchive, description: "アーカイブ済みタスクを表示する"},
+			{label: "settings", action: ActionSettings, description: "設定を変更する"},
 			{label: "終了", action: ActionQuit, description: "終了する"},
 		},
 		summaryDates: summaryDates,
@@ -131,6 +137,10 @@ func (screen *menuScreen) View() string {
 			label = styleTrack.Render(choice.label)
 		case ActionSummary:
 			label = styleSummary.Render(choice.label)
+		case ActionArchive:
+			label = styleArchive.Render(choice.label)
+		case ActionSettings:
+			label = styleSettings.Render(choice.label)
 		case ActionQuit:
 			label = styleQuit.Render(choice.label)
 		}

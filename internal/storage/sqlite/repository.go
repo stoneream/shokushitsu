@@ -52,6 +52,9 @@ RETURNING id, name, created_at, updated_at, archived_at;
 func (s *Store) GetOrCreateTask(ctx context.Context, projectID int64, name string) (Task, error) {
 	task, err := s.getTaskByProjectAndName(ctx, projectID, name)
 	if err == nil {
+		if task.ArchivedAt != nil {
+			return s.unarchiveTask(ctx, task)
+		}
 		return task, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
@@ -84,6 +87,146 @@ RETURNING id, project_id, name, created_at, updated_at, archived_at;
 	row.UpdatedAt = fromUnix(updatedAt)
 	row.ArchivedAt = nullableTime(archivedAt)
 	return row, nil
+}
+
+// unarchiveTask clears archived_at so that a task re-created by name shows up
+// in the recent task list again.
+func (s *Store) unarchiveTask(ctx context.Context, task Task) (Task, error) {
+	updatedAt, err := s.UnarchiveTask(ctx, task.ID)
+	if err != nil {
+		return Task{}, err
+	}
+
+	task.ArchivedAt = nil
+	task.UpdatedAt = updatedAt
+	return task, nil
+}
+
+// UnarchiveTask clears archived_at of the task and returns the new updated_at.
+// It does nothing but update updated_at when the task is not archived.
+func (s *Store) UnarchiveTask(ctx context.Context, taskID int64) (time.Time, error) {
+	now := fromUnix(time.Now().UTC().Unix())
+	const unarchiveTaskQuery = `
+UPDATE tasks
+SET archived_at = NULL, updated_at = ?
+WHERE id = ?;
+`
+
+	result, err := s.db.ExecContext(ctx, unarchiveTaskQuery, now.Unix(), taskID)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("unarchive task %d: %w", taskID, err)
+	}
+
+	affectedRows, err := result.RowsAffected()
+	if err != nil {
+		return time.Time{}, fmt.Errorf("rows affected for unarchive task %d: %w", taskID, err)
+	}
+	if affectedRows == 0 {
+		return time.Time{}, fmt.Errorf("unarchive task %d: %w", taskID, sql.ErrNoRows)
+	}
+
+	return now, nil
+}
+
+// ListArchivedTasks returns archived tasks, most recently archived first.
+// LastUsedAt follows the same rule as ArchiveUnusedTasks and is nil for a task
+// without any session.
+func (s *Store) ListArchivedTasks(ctx context.Context) ([]ArchivedTask, error) {
+	const archivedTasksQuery = `
+SELECT
+	t.id,
+	t.project_id,
+	t.name,
+	p.name,
+	t.archived_at,
+	MAX(COALESCE(s.ended_at, s.started_at)) AS last_used_at
+FROM tasks AS t
+JOIN projects AS p
+	ON p.id = t.project_id
+LEFT JOIN sessions AS s
+	ON s.task_id = t.id
+WHERE t.archived_at IS NOT NULL
+GROUP BY
+	t.id,
+	t.project_id,
+	t.name,
+	p.name,
+	t.archived_at
+ORDER BY
+	t.archived_at DESC,
+	(last_used_at IS NULL) ASC,
+	last_used_at DESC,
+	p.name ASC,
+	t.name ASC;
+`
+
+	rows, err := s.db.QueryContext(ctx, archivedTasksQuery)
+	if err != nil {
+		return nil, fmt.Errorf("query archived tasks: %w", err)
+	}
+	defer rows.Close()
+
+	var tasks []ArchivedTask
+	for rows.Next() {
+		var row ArchivedTask
+		var archivedAt int64
+		var lastUsedAt sql.NullInt64
+		if err := rows.Scan(
+			&row.TaskID,
+			&row.ProjectID,
+			&row.TaskName,
+			&row.ProjectName,
+			&archivedAt,
+			&lastUsedAt,
+		); err != nil {
+			return nil, fmt.Errorf("scan archived task row: %w", err)
+		}
+
+		row.ArchivedAt = fromUnix(archivedAt)
+		row.LastUsedAt = nullableTime(lastUsedAt)
+		tasks = append(tasks, row)
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate archived tasks: %w", err)
+	}
+
+	return tasks, nil
+}
+
+// ArchiveUnusedTasks archives tasks whose last use is before cutoff and
+// returns the number of archived tasks.
+//
+// The last use of a task is the latest ended_at of its sessions. For a session
+// that has not ended, started_at is used instead. A task without any session
+// is judged by its created_at.
+func (s *Store) ArchiveUnusedTasks(ctx context.Context, cutoff time.Time) (int64, error) {
+	now := time.Now().UTC()
+	const archiveUnusedTasksQuery = `
+UPDATE tasks
+SET archived_at = ?, updated_at = ?
+WHERE archived_at IS NULL
+	AND COALESCE(
+		(
+			SELECT MAX(COALESCE(s.ended_at, s.started_at))
+			FROM sessions AS s
+			WHERE s.task_id = tasks.id
+		),
+		tasks.created_at
+	) < ?;
+`
+
+	result, err := s.db.ExecContext(ctx, archiveUnusedTasksQuery, now.Unix(), now.Unix(), cutoff.UTC().Unix())
+	if err != nil {
+		return 0, fmt.Errorf("archive unused tasks: %w", err)
+	}
+
+	archived, err := result.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("rows affected for archive unused tasks: %w", err)
+	}
+
+	return archived, nil
 }
 
 func (s *Store) StartSession(ctx context.Context, projectID, taskID int64, startedAt time.Time) (Session, error) {

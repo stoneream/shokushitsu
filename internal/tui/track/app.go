@@ -26,6 +26,7 @@ var (
 	styleTaskName    = lipgloss.NewStyle().Foreground(theme.Accent)
 	styleNewAction   = lipgloss.NewStyle().Bold(true).Foreground(theme.Attention)
 	styleNotice      = lipgloss.NewStyle().Foreground(theme.Attention)
+	styleMuted       = lipgloss.NewStyle().Foreground(theme.Muted)
 )
 
 type Action string
@@ -46,6 +47,21 @@ func Run(ctx context.Context, store *sqlite.Store, notificationSoundPath string)
 		return Result{}, err
 	}
 
+	return run(app, initialScreen)
+}
+
+// RunArchive starts from the archived task list. Selecting a task restores it
+// and starts tracking.
+func RunArchive(ctx context.Context, store *sqlite.Store, notificationSoundPath string) (Result, error) {
+	app, initialScreen, err := newArchiveApp(ctx, store, notificationSoundPath)
+	if err != nil {
+		return Result{}, err
+	}
+
+	return run(app, initialScreen)
+}
+
+func run(app *appState, initialScreen lib.Screen) (Result, error) {
 	model := lib.New(initialScreen, nil)
 	if _, err := tea.NewProgram(model).Run(); err != nil {
 		return Result{}, err

@@ -112,3 +112,40 @@ func TestSummaryDateViewPaginatesToWindowHeight(t *testing.T) {
 		t.Fatalf("expected paging status to be shown: %s", secondPage)
 	}
 }
+
+func TestMenuArchiveSelectionQuitsWithArchiveAction(t *testing.T) {
+	t.Parallel()
+
+	app := &appState{
+		choices: []choice{
+			{label: "track", action: ActionTrack},
+			{label: "summary", action: ActionSummary},
+			{label: "archive", action: ActionArchive},
+		},
+		menuCursor: 2,
+	}
+	model := lib.New(newMenuScreen(app), nil)
+
+	model.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if app.result.Action != ActionArchive {
+		t.Fatalf("expected archive action, got %s", app.result.Action)
+	}
+}
+
+func TestMenuSettingsSelectionQuitsWithSettingsAction(t *testing.T) {
+	t.Parallel()
+
+	app := &appState{
+		choices: []choice{
+			{label: "track", action: ActionTrack},
+			{label: "settings", action: ActionSettings},
+		},
+		menuCursor: 1,
+	}
+	model := lib.New(newMenuScreen(app), nil)
+
+	model.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if app.result.Action != ActionSettings {
+		t.Fatalf("expected settings action, got %s", app.result.Action)
+	}
+}

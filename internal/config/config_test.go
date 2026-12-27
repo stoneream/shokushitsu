@@ -178,7 +178,7 @@ func writeFile(path, content string) error {
 	return os.WriteFile(path, []byte(content), 0o644)
 }
 
-func TestLoadArchiveDefaultsToDisabled(t *testing.T) {
+func TestLoadArchiveDefaultsWhenKeyMissing(t *testing.T) {
 	t.Parallel()
 
 	path := filepath.Join(t.TempDir(), "config.toml")
@@ -190,12 +190,50 @@ func TestLoadArchiveDefaultsToDisabled(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load failed: %v", err)
 	}
-	if cfg.Archive.UnusedTaskDays != 0 {
-		t.Fatalf("expected auto-archive disabled, got %d", cfg.Archive.UnusedTaskDays)
+	if cfg.Archive.UnusedTaskDays != DefaultUnusedTaskDays {
+		t.Fatalf("expected default %d, got %d", DefaultUnusedTaskDays, cfg.Archive.UnusedTaskDays)
 	}
 }
 
-func TestDefaultConfigDisablesArchive(t *testing.T) {
+func TestLoadArchiveDefaultsWhenTableHasNoKey(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "config.toml")
+	if err := writeFile(path, "[archive]\n"); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+	if cfg.Archive.UnusedTaskDays != DefaultUnusedTaskDays {
+		t.Fatalf("expected default %d, got %d", DefaultUnusedTaskDays, cfg.Archive.UnusedTaskDays)
+	}
+}
+
+func TestLoadArchiveZeroDisables(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "config.toml")
+	content := `
+[archive]
+unused_task_days = 0
+`
+	if err := writeFile(path, content); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+	if cfg.Archive.UnusedTaskDays != 0 {
+		t.Fatalf("explicit 0 should disable auto-archive, got %d", cfg.Archive.UnusedTaskDays)
+	}
+}
+
+func TestDefaultConfigUsesDefaultArchiveDays(t *testing.T) {
 	t.Parallel()
 
 	path := filepath.Join(t.TempDir(), "config.toml")
@@ -203,16 +241,16 @@ func TestDefaultConfigDisablesArchive(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load failed: %v", err)
 	}
-	if cfg.Archive.UnusedTaskDays != 0 {
-		t.Fatalf("expected auto-archive disabled by default, got %d", cfg.Archive.UnusedTaskDays)
+	if cfg.Archive.UnusedTaskDays != DefaultUnusedTaskDays {
+		t.Fatalf("expected default %d, got %d", DefaultUnusedTaskDays, cfg.Archive.UnusedTaskDays)
 	}
 
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("read default config: %v", err)
 	}
-	if !strings.Contains(string(data), "[archive]") {
-		t.Fatalf("default config should contain [archive]: %q", string(data))
+	if !strings.Contains(string(data), "[archive]") || !strings.Contains(string(data), "unused_task_days = 30") {
+		t.Fatalf("default config should contain archive setting: %q", string(data))
 	}
 }
 

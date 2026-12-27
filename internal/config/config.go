@@ -23,9 +23,13 @@ type Notification struct {
 
 type Archive struct {
 	// UnusedTaskDays is the number of days a task may go unused before it is
-	// archived automatically. 0 disables auto-archiving.
+	// archived automatically. 0 disables auto-archiving. When the key is
+	// absent, DefaultUnusedTaskDays is used.
 	UnusedTaskDays int `toml:"unused_task_days"`
 }
+
+// DefaultUnusedTaskDays applies when archive.unused_task_days is not set.
+const DefaultUnusedTaskDays = 30
 
 const defaultConfigToml = `# shoku 設定ファイル
 #
@@ -37,9 +41,9 @@ sound_file = ""
 # 指定した日数以上使われていないタスクを、track 開始時に自動でアーカイブします。
 # アーカイブしたタスクは「最近使ったタスク一覧」に表示されなくなります。
 # 同じプロジェクトで同じ名前のタスクを新規作成すると、アーカイブは解除されます。
-# 0 の場合は自動アーカイブしません。
+# 0 の場合は自動アーカイブしません。未指定の場合は 30 日です。
 [archive]
-unused_task_days = 0
+unused_task_days = 30
 `
 
 // Load reads config.toml. If missing, it creates a default config file.
@@ -58,6 +62,9 @@ func Load(path string) (Config, error) {
 	if err != nil {
 		return config, fmt.Errorf("read config %q: %w", path, err)
 	}
+
+	// Keys absent from the file keep these defaults.
+	config.Archive.UnusedTaskDays = DefaultUnusedTaskDays
 
 	if err := toml.Unmarshal(data, &config); err != nil {
 		return config, fmt.Errorf("parse config %q: %w", path, err)

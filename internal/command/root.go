@@ -10,6 +10,7 @@ import (
 	"github.com/stoneream/shokushitsu/internal/config"
 	"github.com/stoneream/shokushitsu/internal/storage/sqlite"
 	hometui "github.com/stoneream/shokushitsu/internal/tui/home"
+	settingstui "github.com/stoneream/shokushitsu/internal/tui/settings"
 	tracktui "github.com/stoneream/shokushitsu/internal/tui/track"
 )
 
@@ -48,6 +49,7 @@ func newRootCmd() *cobra.Command {
 	trackCmd := newTrackCmd()
 	summaryCmd := newSummaryCmd()
 	archiveCmd := newArchiveCmd()
+	settingsCmd := newSettingsCmd()
 	versionCmd := newVersionCmd()
 
 	rootCmd := &cobra.Command{
@@ -103,6 +105,15 @@ func newRootCmd() *cobra.Command {
 						continue
 					}
 					return nil
+				case hometui.ActionSettings:
+					settingsResult, err := runSettings()
+					if err != nil {
+						return err
+					}
+					if settingsResult.Action == settingstui.ActionReturnHome {
+						continue
+					}
+					return nil
 				case hometui.ActionSummary:
 					if err := summaryCmd.Flags().Set("date", result.SummaryDate); err != nil {
 						return err
@@ -134,6 +145,7 @@ func newRootCmd() *cobra.Command {
 		trackCmd,
 		summaryCmd,
 		archiveCmd,
+		settingsCmd,
 		versionCmd,
 	)
 

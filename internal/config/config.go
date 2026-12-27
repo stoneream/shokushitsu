@@ -31,26 +31,44 @@ type Archive struct {
 // DefaultUnusedTaskDays applies when archive.unused_task_days is not set.
 const DefaultUnusedTaskDays = 30
 
-const defaultConfigToml = `# shoku 設定ファイル
-#
-# 通知音ファイルを設定したい場合のみ指定してください。
-# 未設定またはファイルが見つからない場合は、通知音を鳴らしません。
-[notification]
-sound_file = ""
+// MaxUnusedTaskDays bounds archive.unused_task_days. Larger values would make
+// the archive cutoff date overflow.
+const MaxUnusedTaskDays = 36500
 
-# 指定した日数以上使われていないタスクを、track 開始時に自動でアーカイブします。
-# アーカイブしたことは表示しません。
-# アーカイブしたタスクは「最近使ったタスク一覧」に表示されなくなります。
-# ホームの archive でアーカイブ済みタスクを確認・復元できます。
-# 同じプロジェクトで同じ名前のタスクを新規作成しても、アーカイブは解除されます。
-# 0 の場合は自動アーカイブしません。未指定の場合は 30 日です。
-[archive]
-unused_task_days = 30
+// Default returns the config used for keys absent from config.toml.
+func Default() Config {
+	return Config{
+		Archive: Archive{
+			UnusedTaskDays: DefaultUnusedTaskDays,
+		},
+	}
+}
+
+const fileHeader = `# shoku 設定ファイル
+#
+# ホームの settings から保存すると、このファイルは書き直されます。
+# そのとき、手で書き加えたコメントや shoku が知らない項目は消えます。
+
 `
+
+// fileConfig is the layout written to config.toml. The comment tags are
+// emitted every time the file is written.
+type fileConfig struct {
+	Notification fileNotification `toml:"notification" comment:"通知"`
+	Archive      fileArchive      `toml:"archive" comment:"自動アーカイブ"`
+}
+
+type fileNotification struct {
+	SoundFile string `toml:"sound_file" comment:"通知音ファイルのパス。空、またはファイルが見つからない場合は通知音を鳴らしません。\n相対パスは、この設定ファイルがあるディレクトリを基準にします。"`
+}
+
+type fileArchive struct {
+	UnusedTaskDays int `toml:"unused_task_days" comment:"指定した日数以上使われていないタスクを、track 開始時に自動でアーカイブします。\nアーカイブ済みタスクは、ホームの archive で確認・復元できます。\n0 の場合は自動アーカイブしません。"`
+}
 
 // Load reads config.toml. If missing, it creates a default config file.
 func Load(path string) (Config, error) {
-	var config Config
+	config := Default()
 
 	if path == "" {
 		return config, fmt.Errorf("config path is required")
@@ -65,23 +83,25 @@ func Load(path string) (Config, error) {
 		return config, fmt.Errorf("read config %q: %w", path, err)
 	}
 
-	// Keys absent from the file keep these defaults.
-	config.Archive.UnusedTaskDays = DefaultUnusedTaskDays
-
 	if err := toml.Unmarshal(data, &config); err != nil {
 		return config, fmt.Errorf("parse config %q: %w", path, err)
 	}
 
-	if err := config.validate(); err != nil {
+	if err := config.Validate(); err != nil {
 		return config, fmt.Errorf("invalid config %q: %w", path, err)
 	}
 
 	return config, nil
 }
 
-func (c Config) validate() error {
-	if c.Archive.UnusedTaskDays < 0 {
-		return fmt.Errorf("archive.unused_task_days は 0 以上で指定してください: %d", c.Archive.UnusedTaskDays)
+// Validate reports a value that shoku cannot use.
+func (c Config) Validate() error {
+	if c.Archive.UnusedTaskDays < 0 || c.Archive.UnusedTaskDays > MaxUnusedTaskDays {
+		return fmt.Errorf(
+			"archive.unused_task_days は 0 以上 %d 以下で指定してください: %d",
+			MaxUnusedTaskDays,
+			c.Archive.UnusedTaskDays,
+		)
 	}
 
 	return nil
@@ -95,6 +115,11 @@ func EnsureFile(path string) error {
 		return fmt.Errorf("create config directory %q: %w", dir, err)
 	}
 
+	content, err := render(Default())
+	if err != nil {
+		return err
+	}
+
 	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 	if err != nil {
 		if os.IsExist(err) {
@@ -104,11 +129,111 @@ func EnsureFile(path string) error {
 	}
 	defer file.Close()
 
-	if _, err := file.WriteString(defaultConfigToml); err != nil {
+	if _, err := file.Write(content); err != nil {
 		return fmt.Errorf("write default config %q: %w", path, err)
 	}
 
 	return nil
+}
+
+// Save writes config to path, replacing the whole file. Comments written by
+// hand and keys unknown to shoku are not kept. The legacy flat key
+// notification_sound_file is written as [notification] sound_file.
+//
+// The file is replaced atomically. When path is a symlink, the link target is
+// replaced so that the link itself survives.
+func Save(path string, config Config) error {
+	if path == "" {
+		return fmt.Errorf("config path is required")
+	}
+
+	if err := config.Validate(); err != nil {
+		return err
+	}
+
+	content, err := render(config)
+	if err != nil {
+		return err
+	}
+
+	target, mode, err := resolveSaveTarget(path)
+	if err != nil {
+		return err
+	}
+
+	dir := filepath.Dir(target)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return fmt.Errorf("create config directory %q: %w", dir, err)
+	}
+
+	tmp, err := os.CreateTemp(dir, ".config-*.toml")
+	if err != nil {
+		return fmt.Errorf("create temporary config in %q: %w", dir, err)
+	}
+	tmpPath := tmp.Name()
+	defer func() {
+		// No-op after a successful rename.
+		_ = os.Remove(tmpPath)
+	}()
+
+	if _, err := tmp.Write(content); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("write temporary config %q: %w", tmpPath, err)
+	}
+	if err := tmp.Chmod(mode); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("chmod temporary config %q: %w", tmpPath, err)
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("sync temporary config %q: %w", tmpPath, err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("close temporary config %q: %w", tmpPath, err)
+	}
+
+	if err := os.Rename(tmpPath, target); err != nil {
+		return fmt.Errorf("replace config %q: %w", target, err)
+	}
+
+	return nil
+}
+
+// resolveSaveTarget follows symlinks and returns the file to replace and the
+// permission bits to give it.
+func resolveSaveTarget(path string) (string, os.FileMode, error) {
+	target, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return path, 0o644, nil
+		}
+		return "", 0, fmt.Errorf("resolve config path %q: %w", path, err)
+	}
+
+	info, err := os.Stat(target)
+	if err != nil {
+		return "", 0, fmt.Errorf("stat config %q: %w", target, err)
+	}
+
+	return target, info.Mode().Perm(), nil
+}
+
+func render(config Config) ([]byte, error) {
+	file := fileConfig{
+		Notification: fileNotification{
+			SoundFile: config.NotificationSoundPath(),
+		},
+		Archive: fileArchive{
+			UnusedTaskDays: config.Archive.UnusedTaskDays,
+		},
+	}
+
+	body, err := toml.Marshal(file)
+	if err != nil {
+		return nil, fmt.Errorf("encode config: %w", err)
+	}
+
+	return append([]byte(fileHeader), body...), nil
 }
 
 func (c Config) NotificationSoundPath() string {

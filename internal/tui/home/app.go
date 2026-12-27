@@ -23,6 +23,7 @@ const (
 type Result struct {
 	Action      Action
 	SummaryDate string
+	MenuCursor  int
 }
 
 var (
@@ -38,7 +39,7 @@ var (
 	styleError      = lipgloss.NewStyle().Foreground(theme.Attention)
 )
 
-func Run(summaryDates []string) (Result, error) {
+func Run(summaryDates []string, initialCursor int) (Result, error) {
 	app := &appState{
 		choices: []choice{
 			{label: "track", action: ActionTrack, description: "作業時間の計測を開始する"},
@@ -47,11 +48,12 @@ func Run(summaryDates []string) (Result, error) {
 			{label: "settings", action: ActionSettings, description: "設定を変更する"},
 			{label: "終了", action: ActionQuit, description: "終了する"},
 		},
+		menuCursor:   initialCursor,
 		summaryDates: summaryDates,
 	}
 
 	model := lib.New(newMenuScreen(app), nil)
-	if _, err := tea.NewProgram(model).Run(); err != nil {
+	if _, err := tea.NewProgram(model, tea.WithAltScreen()).Run(); err != nil {
 		return Result{}, err
 	}
 
@@ -107,10 +109,10 @@ func (screen *menuScreen) Update(msg tea.Msg, nav lib.Navigator) tea.Cmd {
 				return nav.Replace(newSummaryDateScreen(screen.app))
 			}
 
-			screen.app.result = Result{Action: action}
+			screen.app.result = Result{Action: action, MenuCursor: screen.app.menuCursor}
 			return nav.Quit()
 		case "ctrl+c":
-			screen.app.result = Result{Action: ActionQuit}
+			screen.app.result = Result{Action: ActionQuit, MenuCursor: screen.app.menuCursor}
 			return nav.Quit()
 		}
 	}
@@ -196,12 +198,13 @@ func (screen *summaryDateScreen) Update(msg tea.Msg, nav lib.Navigator) tea.Cmd 
 			screen.app.result = Result{
 				Action:      ActionSummary,
 				SummaryDate: screen.app.summaryDates[screen.cursor],
+				MenuCursor:  screen.app.menuCursor,
 			}
 			return nav.Quit()
 		case "esc":
 			return nav.Replace(newMenuScreen(screen.app))
 		case "ctrl+c":
-			screen.app.result = Result{Action: ActionQuit}
+			screen.app.result = Result{Action: ActionQuit, MenuCursor: screen.app.menuCursor}
 			return nav.Quit()
 		}
 	}

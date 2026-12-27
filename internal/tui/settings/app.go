@@ -120,7 +120,7 @@ func Run(cfg config.Config, save SaveFunc) (Result, error) {
 	app := newApp(cfg, save)
 
 	model := lib.New(newListScreen(app), nil)
-	if _, err := tea.NewProgram(model).Run(); err != nil {
+	if _, err := tea.NewProgram(model, tea.WithAltScreen()).Run(); err != nil {
 		return Result{}, err
 	}
 

@@ -38,6 +38,15 @@ type RecentTask struct {
 	UseCount    int64
 }
 
+type ArchivedTask struct {
+	TaskID      int64
+	ProjectID   int64
+	TaskName    string
+	ProjectName string
+	ArchivedAt  time.Time
+	LastUsedAt  *time.Time
+}
+
 type DailySummaryItem struct {
 	ProjectName     string
 	TaskName        string

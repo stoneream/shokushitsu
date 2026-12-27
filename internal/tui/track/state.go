@@ -58,10 +58,12 @@ type appState struct {
 	store *sqlite.Store
 
 	tasks            []sqlite.RecentTask
+	archivedTasks    []sqlite.ArchivedTask
 	projects         []sqlite.Project
 	windowHeight     int
 	selectedProject  *sqlite.Project
 	taskSelect       taskSelectState
+	archiveSelect    taskSelectState
 	projectSelect    projectSelectState
 	newProject       newProjectState
 	newTask          newTaskState
@@ -74,37 +76,7 @@ type appState struct {
 }
 
 func newApp(ctx context.Context, store *sqlite.Store, notificationSoundPath string) (*appState, lib.Screen, error) {
-	taskFilter := textinput.New()
-	taskFilter.Prompt = "検索> "
-	taskFilter.Placeholder = "タスク名・プロジェクト名で絞り込み"
-	taskFilter.Focus()
-	taskFilter.CharLimit = 200
-
-	projectInput := textinput.New()
-	projectInput.Prompt = "プロジェクト名> "
-	projectInput.CharLimit = 200
-
-	taskInput := textinput.New()
-	taskInput.Prompt = "タスク名> "
-	taskInput.CharLimit = 200
-
-	app := &appState{
-		ctx:   ctx,
-		store: store,
-		result: Result{
-			Action: ActionQuit,
-		},
-		taskSelect: taskSelectState{
-			filter: taskFilter,
-		},
-		newProject: newProjectState{
-			input: projectInput,
-		},
-		newTask: newTaskState{
-			input: taskInput,
-		},
-		notificationPath: notificationSoundPath,
-	}
+	app := newAppState(ctx, store, notificationSoundPath)
 
 	if err := app.loadRecentTasks(); err != nil {
 		return nil, nil, err
@@ -115,11 +87,69 @@ func newApp(ctx context.Context, store *sqlite.Store, notificationSoundPath stri
 		if err := app.loadProjects(); err != nil {
 			return nil, nil, err
 		}
-		app.notice = "タスクが未登録のため、新規作成から開始します。"
+		if err := app.loadArchivedTasks(); err != nil {
+			return nil, nil, err
+		}
+		if len(app.archivedTasks) > 0 {
+			app.notice = "表示できるタスクがないため、新規作成から開始します。アーカイブ済みタスクはホームの archive から確認できます。"
+		} else {
+			app.notice = "タスクが未登録のため、新規作成から開始します。"
+		}
 		initialScreen = newProjectSelectScreen(app)
 	}
 
 	return app, initialScreen, nil
+}
+
+// newArchiveApp starts from the archived task list.
+func newArchiveApp(ctx context.Context, store *sqlite.Store, notificationSoundPath string) (*appState, lib.Screen, error) {
+	app := newAppState(ctx, store, notificationSoundPath)
+
+	if err := app.loadArchivedTasks(); err != nil {
+		return nil, nil, err
+	}
+
+	return app, newArchiveSelectScreen(app), nil
+}
+
+func newTaskFilter() textinput.Model {
+	filter := textinput.New()
+	filter.Prompt = "検索> "
+	filter.Placeholder = "タスク名・プロジェクト名で絞り込み"
+	filter.Focus()
+	filter.CharLimit = 200
+	return filter
+}
+
+func newAppState(ctx context.Context, store *sqlite.Store, notificationSoundPath string) *appState {
+	projectInput := textinput.New()
+	projectInput.Prompt = "プロジェクト名> "
+	projectInput.CharLimit = 200
+
+	taskInput := textinput.New()
+	taskInput.Prompt = "タスク名> "
+	taskInput.CharLimit = 200
+
+	return &appState{
+		ctx:   ctx,
+		store: store,
+		result: Result{
+			Action: ActionQuit,
+		},
+		taskSelect: taskSelectState{
+			filter: newTaskFilter(),
+		},
+		archiveSelect: taskSelectState{
+			filter: newTaskFilter(),
+		},
+		newProject: newProjectState{
+			input: projectInput,
+		},
+		newTask: newTaskState{
+			input: taskInput,
+		},
+		notificationPath: notificationSoundPath,
+	}
 }
 
 func (app *appState) loadRecentTasks() error {
@@ -129,6 +159,16 @@ func (app *appState) loadRecentTasks() error {
 	}
 	app.tasks = tasks
 	app.clampTaskCursor()
+	return nil
+}
+
+func (app *appState) loadArchivedTasks() error {
+	tasks, err := app.store.ListArchivedTasks(app.ctx)
+	if err != nil {
+		return fmt.Errorf("load archived tasks: %w", err)
+	}
+	app.archivedTasks = tasks
+	app.clampArchiveCursor()
 	return nil
 }
 
@@ -159,6 +199,42 @@ func (app *appState) filteredTaskChoices() []taskChoice {
 	}
 
 	return choices
+}
+
+func (app *appState) filteredArchivedTasks() []sqlite.ArchivedTask {
+	query := strings.TrimSpace(strings.ToLower(app.archiveSelect.filter.Value()))
+	if query == "" {
+		return app.archivedTasks
+	}
+
+	tasks := make([]sqlite.ArchivedTask, 0, len(app.archivedTasks))
+	for _, archivedTask := range app.archivedTasks {
+		searchTarget := strings.ToLower(archivedTask.ProjectName + " " + archivedTask.TaskName)
+		if strings.Contains(searchTarget, query) {
+			tasks = append(tasks, archivedTask)
+		}
+	}
+
+	return tasks
+}
+
+func (app *appState) clampArchiveCursor() {
+	maxCursor := len(app.filteredArchivedTasks()) - 1
+	if app.archiveSelect.cursor > maxCursor {
+		app.archiveSelect.cursor = maxCursor
+	}
+	if app.archiveSelect.cursor < 0 {
+		app.archiveSelect.cursor = 0
+	}
+}
+
+// restoreAndStartSession unarchives the task and starts a session for it.
+func (app *appState) restoreAndStartSession(archivedTask sqlite.ArchivedTask) error {
+	if _, err := app.store.UnarchiveTask(app.ctx, archivedTask.TaskID); err != nil {
+		return fmt.Errorf("restore task: %w", err)
+	}
+
+	return app.startSession(archivedTask.ProjectID, archivedTask.TaskID, archivedTask.ProjectName, archivedTask.TaskName)
 }
 
 func (app *appState) projectChoices() []projectChoice {

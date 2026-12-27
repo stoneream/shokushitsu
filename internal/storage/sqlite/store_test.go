@@ -563,3 +563,94 @@ func TestGetOrCreateTaskUnarchivesArchivedTask(t *testing.T) {
 		t.Fatalf("restored task should be listed: %+v", tasks)
 	}
 }
+
+func TestListArchivedTasksAndUnarchiveTask(t *testing.T) {
+	t.Parallel()
+
+	store := openTestStore(t)
+	defer func() {
+		_ = store.Close()
+	}()
+
+	ctx := context.Background()
+	project, err := store.GetOrCreateProject(ctx, "alpha")
+	if err != nil {
+		t.Fatalf("GetOrCreateProject failed: %v", err)
+	}
+	used, err := store.GetOrCreateTask(ctx, project.ID, "used")
+	if err != nil {
+		t.Fatalf("GetOrCreateTask used failed: %v", err)
+	}
+	neverUsed, err := store.GetOrCreateTask(ctx, project.ID, "never-used")
+	if err != nil {
+		t.Fatalf("GetOrCreateTask never-used failed: %v", err)
+	}
+	kept, err := store.GetOrCreateTask(ctx, project.ID, "kept")
+	if err != nil {
+		t.Fatalf("GetOrCreateTask kept failed: %v", err)
+	}
+
+	usedStart := time.Unix(1_700_000_000, 0).UTC()
+	session, err := store.StartSession(ctx, project.ID, used.ID, usedStart)
+	if err != nil {
+		t.Fatalf("StartSession failed: %v", err)
+	}
+	usedEnd := usedStart.Add(time.Hour)
+	if err := store.EndSession(ctx, session.ID, usedEnd); err != nil {
+		t.Fatalf("EndSession failed: %v", err)
+	}
+
+	setArchivedAt := func(taskID int64, archivedAt time.Time) {
+		t.Helper()
+		if _, err := store.db.ExecContext(ctx, `UPDATE tasks SET archived_at = ? WHERE id = ?`, archivedAt.Unix(), taskID); err != nil {
+			t.Fatalf("update archived_at failed: %v", err)
+		}
+	}
+	setArchivedAt(used.ID, time.Unix(1_710_000_000, 0))
+	setArchivedAt(neverUsed.ID, time.Unix(1_720_000_000, 0))
+
+	archived, err := store.ListArchivedTasks(ctx)
+	if err != nil {
+		t.Fatalf("ListArchivedTasks failed: %v", err)
+	}
+	if len(archived) != 2 {
+		t.Fatalf("unexpected archived count: got %d, want 2: %+v", len(archived), archived)
+	}
+	if archived[0].TaskID != neverUsed.ID || archived[0].LastUsedAt != nil {
+		t.Fatalf("expected most recently archived never-used task first: %+v", archived[0])
+	}
+	if archived[1].TaskID != used.ID || archived[1].LastUsedAt == nil || !archived[1].LastUsedAt.Equal(usedEnd) {
+		t.Fatalf("unexpected second archived task: %+v", archived[1])
+	}
+	if archived[1].ProjectName != "alpha" || !archived[1].ArchivedAt.Equal(time.Unix(1_710_000_000, 0).UTC()) {
+		t.Fatalf("unexpected archived task fields: %+v", archived[1])
+	}
+
+	if _, err := store.UnarchiveTask(ctx, used.ID); err != nil {
+		t.Fatalf("UnarchiveTask failed: %v", err)
+	}
+
+	archived, err = store.ListArchivedTasks(ctx)
+	if err != nil {
+		t.Fatalf("ListArchivedTasks after unarchive failed: %v", err)
+	}
+	if len(archived) != 1 || archived[0].TaskID != neverUsed.ID {
+		t.Fatalf("unexpected archived tasks after unarchive: %+v", archived)
+	}
+
+	recent, err := store.ListRecentTasks(ctx)
+	if err != nil {
+		t.Fatalf("ListRecentTasks failed: %v", err)
+	}
+	listed := map[int64]bool{}
+	for _, task := range recent {
+		listed[task.TaskID] = true
+	}
+	if !listed[used.ID] || !listed[kept.ID] || listed[neverUsed.ID] {
+		t.Fatalf("unexpected recent tasks: %+v", recent)
+	}
+
+	if _, err := store.UnarchiveTask(ctx, 999999); err == nil {
+		t.Fatal("expected error for missing task")
+	}
+}

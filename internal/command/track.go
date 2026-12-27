@@ -32,7 +32,48 @@ func newTrackCmd() *cobra.Command {
 	}
 }
 
+func newArchiveCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "archive",
+		Short: "アーカイブ済みタスクを表示します",
+		Long:  "アーカイブ済みタスクを一覧表示します。選択したタスクはアーカイブを解除して計測を開始します。",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			result, err := runArchive(cmd.Context())
+			if err != nil {
+				return err
+			}
+			if result.Message != "" {
+				fmt.Fprintln(cmd.OutOrStdout(), result.Message)
+			}
+
+			return nil
+		},
+	}
+}
+
 func runTrack(ctx context.Context, out io.Writer) (tracktui.Result, error) {
+	return withTrackEnv(func(cfg config.Config, notificationSoundPath string, store *sqlite.Store) (tracktui.Result, error) {
+		archived, err := archiveUnusedTasks(ctx, store, cfg.Archive.UnusedTaskDays, time.Now())
+		if err != nil {
+			return tracktui.Result{}, err
+		}
+		if archived > 0 {
+			fmt.Fprintf(out, "%d 日以上使われていないタスクを %d 件アーカイブしました。\n", cfg.Archive.UnusedTaskDays, archived)
+		}
+
+		return tracktui.Run(ctx, store, notificationSoundPath)
+	})
+}
+
+// runArchive shows archived tasks. Selecting one restores it and starts tracking.
+func runArchive(ctx context.Context) (tracktui.Result, error) {
+	return withTrackEnv(func(_ config.Config, notificationSoundPath string, store *sqlite.Store) (tracktui.Result, error) {
+		return tracktui.RunArchive(ctx, store, notificationSoundPath)
+	})
+}
+
+// withTrackEnv loads config and opens the store for the track TUI.
+func withTrackEnv(fn func(cfg config.Config, notificationSoundPath string, store *sqlite.Store) (tracktui.Result, error)) (tracktui.Result, error) {
 	configPath, err := appenv.ConfigPath()
 	if err != nil {
 		return tracktui.Result{}, err
@@ -60,15 +101,7 @@ func runTrack(ctx context.Context, out io.Writer) (tracktui.Result, error) {
 		_ = store.Close()
 	}()
 
-	archived, err := archiveUnusedTasks(ctx, store, cfg.Archive.UnusedTaskDays, time.Now())
-	if err != nil {
-		return tracktui.Result{}, err
-	}
-	if archived > 0 {
-		fmt.Fprintf(out, "%d 日以上使われていないタスクを %d 件アーカイブしました。\n", cfg.Archive.UnusedTaskDays, archived)
-	}
-
-	return tracktui.Run(ctx, store, notificationSoundPath)
+	return fn(cfg, notificationSoundPath, store)
 }
 
 // archiveUnusedTasks archives tasks unused for unusedDays days or more.

@@ -92,20 +92,106 @@ RETURNING id, project_id, name, created_at, updated_at, archived_at;
 // unarchiveTask clears archived_at so that a task re-created by name shows up
 // in the recent task list again.
 func (s *Store) unarchiveTask(ctx context.Context, task Task) (Task, error) {
-	now := time.Now().UTC()
+	updatedAt, err := s.UnarchiveTask(ctx, task.ID)
+	if err != nil {
+		return Task{}, err
+	}
+
+	task.ArchivedAt = nil
+	task.UpdatedAt = updatedAt
+	return task, nil
+}
+
+// UnarchiveTask clears archived_at of the task and returns the new updated_at.
+// It does nothing but update updated_at when the task is not archived.
+func (s *Store) UnarchiveTask(ctx context.Context, taskID int64) (time.Time, error) {
+	now := fromUnix(time.Now().UTC().Unix())
 	const unarchiveTaskQuery = `
 UPDATE tasks
 SET archived_at = NULL, updated_at = ?
 WHERE id = ?;
 `
 
-	if _, err := s.db.ExecContext(ctx, unarchiveTaskQuery, now.Unix(), task.ID); err != nil {
-		return Task{}, fmt.Errorf("unarchive task %d: %w", task.ID, err)
+	result, err := s.db.ExecContext(ctx, unarchiveTaskQuery, now.Unix(), taskID)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("unarchive task %d: %w", taskID, err)
 	}
 
-	task.ArchivedAt = nil
-	task.UpdatedAt = fromUnix(now.Unix())
-	return task, nil
+	affectedRows, err := result.RowsAffected()
+	if err != nil {
+		return time.Time{}, fmt.Errorf("rows affected for unarchive task %d: %w", taskID, err)
+	}
+	if affectedRows == 0 {
+		return time.Time{}, fmt.Errorf("unarchive task %d: %w", taskID, sql.ErrNoRows)
+	}
+
+	return now, nil
+}
+
+// ListArchivedTasks returns archived tasks, most recently archived first.
+// LastUsedAt follows the same rule as ArchiveUnusedTasks and is nil for a task
+// without any session.
+func (s *Store) ListArchivedTasks(ctx context.Context) ([]ArchivedTask, error) {
+	const archivedTasksQuery = `
+SELECT
+	t.id,
+	t.project_id,
+	t.name,
+	p.name,
+	t.archived_at,
+	MAX(COALESCE(s.ended_at, s.started_at)) AS last_used_at
+FROM tasks AS t
+JOIN projects AS p
+	ON p.id = t.project_id
+LEFT JOIN sessions AS s
+	ON s.task_id = t.id
+WHERE t.archived_at IS NOT NULL
+GROUP BY
+	t.id,
+	t.project_id,
+	t.name,
+	p.name,
+	t.archived_at
+ORDER BY
+	t.archived_at DESC,
+	(last_used_at IS NULL) ASC,
+	last_used_at DESC,
+	p.name ASC,
+	t.name ASC;
+`
+
+	rows, err := s.db.QueryContext(ctx, archivedTasksQuery)
+	if err != nil {
+		return nil, fmt.Errorf("query archived tasks: %w", err)
+	}
+	defer rows.Close()
+
+	var tasks []ArchivedTask
+	for rows.Next() {
+		var row ArchivedTask
+		var archivedAt int64
+		var lastUsedAt sql.NullInt64
+		if err := rows.Scan(
+			&row.TaskID,
+			&row.ProjectID,
+			&row.TaskName,
+			&row.ProjectName,
+			&archivedAt,
+			&lastUsedAt,
+		); err != nil {
+			return nil, fmt.Errorf("scan archived task row: %w", err)
+		}
+
+		row.ArchivedAt = fromUnix(archivedAt)
+		row.LastUsedAt = nullableTime(lastUsedAt)
+		tasks = append(tasks, row)
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate archived tasks: %w", err)
+	}
+
+	return tasks, nil
 }
 
 // ArchiveUnusedTasks archives tasks whose last use is before cutoff and

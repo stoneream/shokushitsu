@@ -71,8 +71,8 @@ Enter で選んだ設定を変更し、`config.toml` に保存します。
 mise trust
 mise install
 
-just check
-just build
+mise run check
+mise run build
 ```
 
 ## その他
